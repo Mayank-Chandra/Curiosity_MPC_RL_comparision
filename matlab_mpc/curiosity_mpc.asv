@@ -1,0 +1,261 @@
+function curiosity_mpc()
+    % ROS 2 setup
+    node = ros2node("/curiosity_matlab_mpc");
+    odomSub = ros2subscriber(node, '/odom', 'nav_msgs/Odometry');
+    imuSub  = ros2subscriber(node, '/imu/data', 'sensor_msgs/Imu');
+    cmdPub  = ros2publisher(node, '/curiosity/cmd', 'std_msgs/Float64MultiArray');
+    cmdMsg  = ros2message(cmdPub);
+
+    % Rover and MPC parameters
+    dt_mpc     = 0.10;
+    N          = 12;
+    wheel_r    = 0.24;
+    track_w    = 1.16;
+    wheelbase  = 1.10;
+    rear_ratio = -0.5;    % rear steer = rear_ratio * front steer
+
+    steer_lim   = 0.55;
+    v_lim       = 1.2;
+    d_steer_lim = 0.20;
+    d_v_lim     = 0.35;
+    tilt_warn   = deg2rad(22);
+
+    goal     = [15.0, -5.0]; % Smoke-test goal [3.0, 1.0]; change to [15.0, -5.0] for full run
+    goal_tol = 0.25;
+
+    Q_pos = 8.0;
+    Q_yaw = 2.0;
+    R_v   = 0.2;
+    R_d   = 0.5;
+    R_dv  = 1.0;
+    R_dd  = 2.0;
+
+    u0 = [0.4 * ones(1, N), zeros(1, N)];
+    lb = [zeros(1, N), -steer_lim * ones(1, N)];
+    ub = [v_lim * ones(1, N), steer_lim * ones(1, N)];
+
+    % Rate limits as linear constraints (smooth, unlike abs() in nonlcon)
+    D = eye(N) - diag(ones(N - 1, 1), -1);
+    A = [blkdiag(D, D); -blkdiag(D, D)];
+
+    opts = optimoptions('fmincon', ...
+        'Algorithm', 'sqp', 'Display', 'off', ...
+        'MaxIterations', 40, 'StepTolerance', 1e-4);
+
+    prev_v     = 0.0;
+    prev_delta = 0.0;
+    rate       = rateControl(1 / dt_mpc);
+
+    % Benchmark CSV + MAT logger setup
+    log_dir = fullfile(pwd, 'benchmarks', 'logs');
+    if ~exist(log_dir, 'dir')
+        mkdir(log_dir);
+    end
+    run_stamp = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
+    csv_path  = fullfile(log_dir, sprintf('mpc_%s.csv', run_stamp));
+    mat_path  = fullfile(log_dir, sprintf('mpc_%s.mat', run_stamp));
+
+    log_headers = { ...
+        't_sec', 'x', 'y', 'yaw', 'roll_deg', 'pitch_deg', ...
+        'dist_goal', 'v_cmd', 'delta_cmd', 'tilt_scale', 'solve_ms', 'exitflag'};
+
+    % A Map is a handle object, so the cleanup function sees rows added later
+    store = containers.Map('KeyType', 'char', 'ValueType', 'any');
+    store('rows') = zeros(0, numel(log_headers));
+    t_start = tic;
+    cleanup = onCleanup(@() shutdown_mpc( ...
+        cmdPub, cmdMsg, csv_path, mat_path, log_headers, store, goal, dt_mpc));
+
+    disp('curiosity_mpc running. Ctrl+C to Stop');
+
+    while true
+        odomMsg = odomSub.LatestMessage;
+        imuMsg  = imuSub.LatestMessage;
+
+        if isempty(odomMsg)
+            waitfor(rate);
+            continue;
+        end
+
+        x = double(odomMsg.pose.pose.position.x);
+        y = double(odomMsg.pose.pose.position.y);
+        q = odomMsg.pose.pose.orientation;
+        yaw = quat_to_yaw(q.w, q.x, q.y, q.z);
+
+        roll_deg   = 0.0;
+        pitch_deg  = 0.0;
+        tilt_scale = 1.0;
+        if ~isempty(imuMsg)
+            qi = imuMsg.orientation;
+            [roll, pitch, ~] = quat_to_rpy(qi.w, qi.x, qi.y, qi.z);
+            roll_deg  = rad2deg(roll);
+            pitch_deg = rad2deg(pitch);
+            max_tilt  = max(abs(roll), abs(pitch));
+            if max_tilt > tilt_warn
+                tilt_scale = max(0.2, 1.0 - (max_tilt - tilt_warn) / deg2rad(20));
+            end
+        end
+
+        dist_goal = hypot(goal(1) - x, goal(2) - y);
+        if dist_goal < goal_tol
+            fprintf('Goal reached (%.2f m away), %d rows logged\n', ...
+                dist_goal, size(store('rows'), 1));
+            break;   % leaving the function stops the rover and saves the log
+        end
+
+        % Receding Horizon MPC
+        % Speed cap ramps down at the rate limit, so the problem stays feasible
+        ub_step = ub;
+        ub_step(1:N) = max(v_lim * tilt_scale, prev_v - (1:N) * d_v_lim);
+
+        e1 = [1; zeros(N - 1, 1)];
+        step_lim  = [d_v_lim * ones(N, 1); d_steer_lim * ones(N, 1)];
+        prev_term = [prev_v * e1; prev_delta * e1];
+        b = [step_lim + prev_term; step_lim - prev_term];
+
+        cost_fn = @(u) mpc_cost(u, [x, y, yaw], goal, dt_mpc, N, wheelbase, ...
+            rear_ratio, prev_v, prev_delta, Q_pos, Q_yaw, R_v, R_d, R_dv, R_dd);
+
+        t_solve = tic;
+        [u_opt, ~, exitflag, output] = fmincon( ...
+            cost_fn, u0, A, b, [], [], lb, ub_step, [], opts);
+        solve_ms = toc(t_solve) * 1e3;
+
+        if solve_ms > dt_mpc * 1e3
+            fprintf('[WARN] MPC solve overrun: %.1f ms > %.1f ms\n', solve_ms, dt_mpc * 1e3);
+        end
+
+        if exitflag < 0 && output.constrviolation > 1e-3
+            fprintf('[WARN] MPC infeasible (exitflag %d), stopping\n', exitflag);
+            v_cmd     = 0.0;
+            delta_cmd = 0.0;
+            u0        = zeros(1, 2 * N);
+        else
+            v_cmd     = u_opt(1);
+            delta_cmd = u_opt(N + 1);
+            % Shift the solution one step for the next warm start
+            u0 = [u_opt(2:N), u_opt(N), u_opt(N + 2:end), u_opt(end)];
+        end
+        prev_v     = v_cmd;
+        prev_delta = delta_cmd;
+
+        store('rows') = [store('rows'); ...
+            toc(t_start), x, y, yaw, roll_deg, pitch_deg, ...
+            dist_goal, v_cmd, delta_cmd, tilt_scale, solve_ms, double(exitflag)];
+
+        steer_F = delta_cmd;
+        steer_B = rear_ratio * delta_cmd;
+
+        [beta, yaw_rate] = kinematics(v_cmd, delta_cmd, wheelbase, rear_ratio);
+        v_x = v_cmd * cos(beta);
+        v_L = v_x - 0.5 * track_w * yaw_rate;
+        v_R = v_x + 0.5 * track_w * yaw_rate;
+
+        w_L = v_L / wheel_r;
+        w_R = v_R / wheel_r;
+        cmd_vec = [steer_F, steer_F, steer_B, steer_B, w_L, w_R, w_L, w_R, w_L, w_R];
+        cmd_vec(5:10) = max(-15.0, min(15.0, cmd_vec(5:10)));
+
+        publish_cmd(cmdPub, cmdMsg, cmd_vec);
+        waitfor(rate);
+    end
+end
+
+function [beta, yaw_rate] = kinematics(v, d_front, L, rear_ratio)
+    % Bicycle model with front and rear steering, reference point mid-wheelbase
+    d_rear   = rear_ratio * d_front;
+    beta     = atan(0.5 * (tan(d_front) + tan(d_rear)));
+    yaw_rate = v * cos(beta) * (tan(d_front) - tan(d_rear)) / L;
+end
+
+function J = mpc_cost(u, state, goal, dt, N, L, rear_ratio, v_prev, d_prev, ...
+    Q_pos, Q_yaw, R_v, R_d, R_dv, R_dd)
+
+    v_seq = u(1:N);
+    d_seq = u(N + 1:2 * N);
+
+    px  = state(1);
+    py  = state(2);
+    yaw = state(3);
+
+    J      = 0.0;
+    v_last = v_prev;
+    d_last = d_prev;
+
+    for k = 1:N
+        v = v_seq(k);
+        d = d_seq(k);
+
+        [beta, yaw_rate] = kinematics(v, d, L, rear_ratio);
+        px  = px + dt * v * cos(yaw + beta);
+        py  = py + dt * v * sin(yaw + beta);
+        yaw = wrap_pi(yaw + dt * yaw_rate);
+
+        err_pos = [goal(1) - px, goal(2) - py];
+        % Fade out the heading term near the goal, where the bearing flips
+        yaw_weight = Q_yaw * min(1.0, sum(err_pos .^ 2));
+        err_yaw = wrap_pi(atan2(err_pos(2), err_pos(1)) - yaw);
+
+        J = J + Q_pos * sum(err_pos .^ 2) + yaw_weight * (err_yaw ^ 2);
+        J = J + R_v * (v ^ 2) + R_d * (d ^ 2);
+        J = J + R_dv * ((v - v_last) ^ 2) + R_dd * ((d - d_last) ^ 2);
+
+        v_last = v;
+        d_last = d;
+    end
+end
+
+function publish_cmd(pub, msg, vec)
+    msg.data = double(vec(:));
+    send(pub, msg);
+end
+
+function yaw = quat_to_yaw(w, x, y, z)
+    siny_cosp = 2.0 * (w * z + x * y);
+    cosy_cosp = 1.0 - 2.0 * (y * y + z * z);
+    yaw = atan2(siny_cosp, cosy_cosp);
+end
+
+function [roll, pitch, yaw] = quat_to_rpy(w, x, y, z)
+    sinr_cosp = 2.0 * (w * x + y * z);
+    cosr_cosp = 1.0 - 2.0 * (x * x + y * y);
+    roll = atan2(sinr_cosp, cosr_cosp);
+
+    sinp = 2.0 * (w * y - z * x);
+    pitch = asin(max(-1.0, min(1.0, sinp)));
+    yaw = quat_to_yaw(w, x, y, z);
+end
+
+function a = wrap_pi(a)
+    a = atan2(sin(a), cos(a));
+end
+
+function shutdown_mpc(pub, msg, csv_path, mat_path, headers, store, goal_pos, dt_mpc)
+    % Stop the rover first, then save the log
+    publish_cmd(pub, msg, zeros(1, 10));
+
+    data = store('rows');
+    if isempty(data)
+        return;
+    end
+    tbl = array2table(data, 'VariableNames', headers);
+    writetable(tbl, csv_path);
+
+    summary = struct( ...
+        'goal_pos', goal_pos, ...
+        'dt_mpc', dt_mpc, ...
+        'samples', size(data, 1), ...
+        'duration_sec', data(end, 1), ...
+        'final_dist_goal', data(end, 7), ...
+        'peak_abs_roll_deg', max(abs(data(:, 5))), ...
+        'peak_abs_pitch_deg', max(abs(data(:, 6))), ...
+        'mean_solve_ms', mean(data(:, 11)), ...
+        'p95_solve_ms', prctile(data(:, 11), 95), ...
+        'overrun_rate', mean(data(:, 11) > dt_mpc * 1000.0));
+
+    save(mat_path, 'tbl', 'data', 'headers', 'summary');
+    fprintf('[LOG] Saved %d rows -> %s\n', size(data, 1), csv_path);
+    fprintf('[LOG] final_dist=%.3f m | peak_roll=%.2f deg | peak_pitch=%.2f deg | solve_ms mean/p95=%.1f/%.1f\n', ...
+        summary.final_dist_goal, summary.peak_abs_roll_deg, summary.peak_abs_pitch_deg, ...
+        summary.mean_solve_ms, summary.p95_solve_ms);
+end

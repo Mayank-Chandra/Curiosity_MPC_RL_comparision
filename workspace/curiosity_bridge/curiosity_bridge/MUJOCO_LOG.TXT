@@ -1,0 +1,2 @@
+WARNING Wed Dec 23 19:47:33 2026: Nan, Inf or huge value in QACC at DOF 10. The simulation is unstable. Time = 95.6340.
+
