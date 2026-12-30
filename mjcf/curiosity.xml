@@ -1,0 +1,182 @@
+<mujoco model="curiosity_msl_scratch">
+  <compiler angle="radian" meshdir="meshes/visual" inertiafromgeom="auto"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" solver="Newton"/>
+
+  <asset>
+    <mesh name="m_chassis_stuff" file="MSL_dirty_mod_chassis_stuff_joint_fixed_v2.stl"/>
+    <mesh name="m_axis_L" file="left_axis_jointfix_v2.stl"/>
+    <mesh name="m_axis_R" file="right_axis_jointfix_v2.stl"/>
+    <mesh name="m_arm_FL" file="suspension_arm_F_L_fixed.stl"/>
+    <mesh name="m_arm_FR" file="suspension_arm_F_R_fixed.stl"/>
+    <mesh name="m_arm_BL" file="suspension_arm_B_L_fixed.stl"/>
+    <mesh name="m_arm_BR" file="suspension_arm_B_R_fixed.stl"/>
+    <mesh name="m_arm_B2L" file="suspension_arm_B2_L_fixed.stl"/>
+    <mesh name="m_arm_B2R" file="suspension_arm_B2_R_fixed.stl"/>
+    <mesh name="m_steer_FL" file="suspension_steer_F_L_fixed.stl"/>
+    <mesh name="m_steer_FR" file="suspension_steer_F_R_fixed.stl"/>
+    <mesh name="m_steer_BL" file="suspension_steer_B_L_fixed.stl"/>
+    <mesh name="m_steer_BR" file="suspension_steer_B_R_fixed.stl"/>
+    <mesh name="m_wheel" file="wheel_fixed.stl"/>
+    <mesh name="m_mast_p" file="mast_p_fixed.stl"/>
+    <mesh name="m_mast_02" file="mast_02_fixed.stl"/>
+    <mesh name="m_mast_cam" file="mast_cameras.stl"/>
+    <mesh name="m_arm_01" file="arm_01_fixed.stl"/>
+    <mesh name="m_arm_02" file="arm_02_fixed.stl"/>
+    <mesh name="m_arm_03" file="arm_03_fixed.stl"/>
+    <mesh name="m_arm_04" file="arm_04_fixed.stl"/>
+    <mesh name="m_arm_tools" file="arm_tools_fixed.stl"/>
+    <hfield name="mars_terrain" file="mars_terrain.png" size="25 25 1.2 0.1"/>
+  </asset>
+
+  <default>
+    <joint damping="2.0" armature="0.05"/>
+    <geom condim="3" friction="0.9 0.02 0.01" solref="0.04 1"/>
+    <site size="0.02"/>
+    <!-- Visual only: no mass, no contact. quat maps mesh X->left, Y->up, Z->forward -->
+    <default class="vis">
+      <geom type="mesh" mass="0" contype="0" conaffinity="0" group="2" quat="0.5 0.5 0.5 0.5" rgba="0.78 0.78 0.8 1"/>
+    </default>
+    <!-- Collides with the ground, not with other rover parts -->
+    <default class="col">
+      <geom contype="1" conaffinity="0" group="3" rgba="1 0 0 0.3"/>
+    </default>
+    <default class="wheel_col">
+      <geom type="cylinder" size="0.24 0.18" euler="1.5708 0 0" mass="10" contype="1" conaffinity="0" group="3" rgba="1 0 0 0.3"/>
+    </default>
+    <default class="drive">
+      <joint type="hinge" axis="0 1 0" damping="0.2"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light pos="0 0 8" dir="0 0 -1"/>
+    <!--
+    <geom name="ground" type="plane" size="50 50 0.1" rgba="0.55 0.35 0.25 1"/>
+    -->
+    <!-- Rough Martian heightfield (contype="1" conaffinity="1" collides with wheel_col & col) -->
+    <geom name="ground" type="hfield" hfield="mars_terrain" pos="0 0 0"
+          contype="1" conaffinity="1"
+          friction="0.9 0.02 0.01" solref="0.04 1"
+          rgba="0.58 0.36 0.24 1"/>
+
+    <body name="chassis" pos="0 0 1.6">
+      <freejoint name="root"/>
+      <geom name="c_chassis" class="col" type="box" size="0.82 0.56 0.25" mass="180"/>
+      <site name="imu_site" pos="0 0 0.35"/>
+      <geom class="vis" mesh="m_chassis_stuff"/>
+      <geom class="vis" mesh="m_mast_p"/>
+      <geom class="vis" mesh="m_mast_02"/>
+      <geom class="vis" mesh="m_mast_cam" rgba="0.2 0.2 0.22 1"/>
+      <geom class="vis" mesh="m_arm_01"/>
+      <geom class="vis" mesh="m_arm_02"/>
+      <geom class="vis" mesh="m_arm_03"/>
+      <geom class="vis" mesh="m_arm_04"/>
+      <geom class="vis" mesh="m_arm_tools"/>
+
+      <!-- Each moving-part mesh has pos = minus its body's position in the chassis frame -->
+      <body name="rocker_L" pos="0 0.58 -0.10">
+        <inertial pos="0 0 0" mass="10" diaginertia="0.8 0.8 0.8"/>
+        <joint name="j_rocker_L" type="hinge" axis="0 1 0" range="-0.5 0.5" limited="true"/>
+        <geom class="vis" mesh="m_axis_L" pos="0 -0.58 0.10"/>
+        <geom class="vis" mesh="m_arm_FL" pos="0 -0.58 0.10"/>
+        <geom class="vis" mesh="m_arm_BL" pos="0 -0.58 0.10"/>
+
+        <body name="bogie_L" pos="-0.655 0 -0.18">
+          <inertial pos="0 0 0" mass="6" diaginertia="0.4 0.4 0.4"/>
+          <joint name="j_bogie_L" type="hinge" axis="0 1 0" range="-0.6 0.6" limited="true"/>
+          <geom class="vis" mesh="m_arm_B2L" pos="0.655 -0.58 0.28"/>
+          <body name="wheel_ML" pos="0.275 0 -0.22">
+            <joint name="j_drive_ML" class="drive"/>
+            <geom class="vis" mesh="m_wheel" pos="-0.0408 0.0277 0.0221" rgba="0.25 0.25 0.27 1"/>
+            <geom name="c_wheel_ML" class="wheel_col"/>
+          </body>
+          <body name="steer_BL" pos="-0.275 0 -0.12">
+            <inertial pos="0 0 0" mass="3" diaginertia="0.05 0.05 0.05"/>
+            <joint name="j_steer_BL" type="hinge" axis="0 0 1" range="-0.6 0.6" limited="true"/>
+            <geom class="vis" mesh="m_steer_BL" pos="0.93 -0.58 0.40"/>
+            <body name="wheel_BL" pos="0 0 -0.10">
+              <joint name="j_drive_BL" class="drive"/>
+              <geom class="vis" mesh="m_wheel" pos="-0.0408 0.0277 0.0221" rgba="0.25 0.25 0.27 1"/>
+              <geom name="c_wheel_BL" class="wheel_col"/>
+            </body>
+          </body>
+        </body>
+
+        <body name="steer_FL" pos="0.62 0 -0.30">
+          <inertial pos="0 0 0" mass="3" diaginertia="0.05 0.05 0.05"/>
+          <joint name="j_steer_FL" type="hinge" axis="0 0 1" range="-0.6 0.6" limited="true"/>
+          <geom class="vis" mesh="m_steer_FL" pos="-0.62 -0.58 0.40"/>
+          <body name="wheel_FL" pos="0 0 -0.10">
+            <joint name="j_drive_FL" class="drive"/>
+            <geom class="vis" mesh="m_wheel" pos="-0.0408 0.0277 0.0221" rgba="0.25 0.25 0.27 1"/>
+            <geom name="c_wheel_FL" class="wheel_col"/>
+          </body>
+        </body>
+      </body>
+
+      <body name="rocker_R" pos="0 -0.58 -0.10">
+        <inertial pos="0 0 0" mass="10" diaginertia="0.8 0.8 0.8"/>
+        <joint name="j_rocker_R" type="hinge" axis="0 1 0" range="-0.5 0.5" limited="true"/>
+        <geom class="vis" mesh="m_axis_R" pos="0 0.58 0.10"/>
+        <geom class="vis" mesh="m_arm_FR" pos="0 0.58 0.10"/>
+        <geom class="vis" mesh="m_arm_BR" pos="0 0.58 0.10"/>
+
+        <body name="bogie_R" pos="-0.655 0 -0.18">
+          <inertial pos="0 0 0" mass="6" diaginertia="0.4 0.4 0.4"/>
+          <joint name="j_bogie_R" type="hinge" axis="0 1 0" range="-0.6 0.6" limited="true"/>
+          <geom class="vis" mesh="m_arm_B2R" pos="0.655 0.58 0.28"/>
+          <body name="wheel_MR" pos="0.275 0 -0.22">
+            <joint name="j_drive_MR" class="drive"/>
+            <geom class="vis" mesh="m_wheel" pos="-0.0408 0.0277 0.0221" rgba="0.25 0.25 0.27 1"/>
+            <geom name="c_wheel_MR" class="wheel_col"/>
+          </body>
+          <body name="steer_BR" pos="-0.275 0 -0.12">
+            <inertial pos="0 0 0" mass="3" diaginertia="0.05 0.05 0.05"/>
+            <joint name="j_steer_BR" type="hinge" axis="0 0 1" range="-0.6 0.6" limited="true"/>
+            <geom class="vis" mesh="m_steer_BR" pos="0.93 0.58 0.40"/>
+            <body name="wheel_BR" pos="0 0 -0.10">
+              <joint name="j_drive_BR" class="drive"/>
+              <geom class="vis" mesh="m_wheel" pos="-0.0408 0.0277 0.0221" rgba="0.25 0.25 0.27 1"/>
+              <geom name="c_wheel_BR" class="wheel_col"/>
+            </body>
+          </body>
+        </body>
+
+        <body name="steer_FR" pos="0.62 0 -0.30">
+          <inertial pos="0 0 0" mass="3" diaginertia="0.05 0.05 0.05"/>
+          <joint name="j_steer_FR" type="hinge" axis="0 0 1" range="-0.6 0.6" limited="true"/>
+          <geom class="vis" mesh="m_steer_FR" pos="-0.62 0.58 0.40"/>
+          <body name="wheel_FR" pos="0 0 -0.10">
+            <joint name="j_drive_FR" class="drive"/>
+            <geom class="vis" mesh="m_wheel" pos="-0.0408 0.0277 0.0221" rgba="0.25 0.25 0.27 1"/>
+            <geom name="c_wheel_FR" class="wheel_col"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <equality>
+    <joint joint1="j_rocker_L" joint2="j_rocker_R" polycoef="0 -1 0 0 0"/>
+  </equality>
+
+  <actuator>
+    <position name="act_steer_FL" joint="j_steer_FL" kp="500"/>
+    <position name="act_steer_FR" joint="j_steer_FR" kp="500"/>
+    <position name="act_steer_BL" joint="j_steer_BL" kp="500"/>
+    <position name="act_steer_BR" joint="j_steer_BR" kp="500"/>
+    <velocity name="act_drive_FL" joint="j_drive_FL" kv="80"/>
+    <velocity name="act_drive_FR" joint="j_drive_FR" kv="80"/>
+    <velocity name="act_drive_ML" joint="j_drive_ML" kv="80"/>
+    <velocity name="act_drive_MR" joint="j_drive_MR" kv="80"/>
+    <velocity name="act_drive_BL" joint="j_drive_BL" kv="80"/>
+    <velocity name="act_drive_BR" joint="j_drive_BR" kv="80"/>
+  </actuator>
+
+  <sensor>
+    <accelerometer name="acc" site="imu_site"/>
+    <gyro name="gyro" site="imu_site"/>
+    <jointpos name="q_rocker_L" joint="j_rocker_L"/>
+    <jointpos name="q_rocker_R" joint="j_rocker_R"/>
+  </sensor>
+</mujoco>
